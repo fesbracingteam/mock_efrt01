@@ -36,9 +36,14 @@ typedef enum
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+         /* potrebno za feature-4 : limit power*/
 #define PACK_CAPACITY_WH 5.0f
 #define MIN_DISCHARGE_TIME_S 30.0f
 #define MAX_POWER_W 1000.0f
+        /*potrebno za feature-5 : state machine*/
+#define RELAY_ON GPIO_PIN_SET
+#define RELAY_OFF GPIO_PIN_RESET
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -57,6 +62,8 @@ SPI_HandleTypeDef hspi2;
 BmsState bms_state = IDLE;
 float soc = 80.0f;
 float power_limit = 0.0f;
+
+uint8_t bms_faults = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -71,6 +78,8 @@ static void MX_SPI2_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+       /*Funkcija update_power_limit za feature-4*/
 static void update_power_limit(void)
 {
   float energy_J = (soc / 100.0f) * PACK_CAPACITY_WH * 3600.0f;
@@ -86,6 +95,94 @@ static void update_power_limit(void)
   {
     power_limit = 0.0f;
   }
+}
+
+       /*Funkcija set_state za feature-5*/
+
+static void set_state(BmsState new_state)
+{
+  bms_state = new_state;
+
+  GPIO_PinState relay  = RELAY_OFF;
+  if (new_state = READY){
+       relay = RELAY_ON;
+  }
+
+  HAL_GPIO_WritePin(AIR_POS_GPIO_Port, AIR_POS_Pin, relay);
+  HAL_GPIO_WritePin(AIR_NEG_GPIO_Port, AIR_NEG_Pin, relay);
+}
+
+     /*Funkcija za tipkalo koja ulazi u READY iz IDLE ili u IDLE iz ERROR uz uvjete gresaka*/
+
+static void on_button_press(void){
+  
+  if(bms_state == IDLE && bms_faults == 0){
+    set_state(READY);
+  }
+
+  else if(bms_state == ERR){
+    bms_faults = 0;
+    set_state(IDLE);
+  }
+}
+
+     /*Funkcija za button debouncing*/
+
+static void poll_button(void){
+
+  static uint8_t low_count = 0;
+
+  if (HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_RESET)
+  {
+    if(low_count < 2)
+    {
+      low_count++;
+      if(low_count == 2)
+      {
+        on_button_press();
+      }
+    }
+  }
+
+  else
+  {
+    low_count = 0;
+  }
+}
+
+        /*Funkcija za kontrolu LED indikacije stanja*/
+
+static void update_led(void){
+
+  static uint32_t last_led_tick = 0;
+
+  if(bms_state == READY)
+  {
+    HAL_GPIO_WritePin(LD2_GPIO_Port,LD2_Pin, GPIO_PIN_SET);
+    return;
+  }
+
+  uint32_t tick100 = 100;
+  uint32_t tick500 = 500;
+
+  if(bms_state == ERR)
+  {
+    if(HAL_GetTick() - last_led_tick >= tick100)
+    {
+      last_led_tick = HAL_GetTick();
+      HAL_GPIO_TogglePin(LD2_GPIO_Port,LD2_Pin);
+    }
+  }
+
+   if(bms_state == IDLE)
+  {
+    if(HAL_GetTick() - last_led_tick >= tick500)
+    {
+      last_led_tick = HAL_GetTick();
+      HAL_GPIO_TogglePin(LD2_GPIO_Port,LD2_Pin);
+    }
+  }
+
 }
 /* USER CODE END 0 */
 
@@ -122,7 +219,7 @@ int main(void)
   MX_I2C1_Init();
   MX_SPI2_Init();
   /* USER CODE BEGIN 2 */
-
+  set_state(IDLE);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -139,6 +236,21 @@ int main(void)
       last_power_tick = HAL_GetTick();
       update_power_limit();
     }
+
+    static uint32_t last_button_tick = 0;
+
+    if(bms_state == READY && bms_faults !=0)
+    {
+      set_state(ERR);
+    }
+
+    if(HAL_GetTick() - last_button_tick >= 20)
+    {
+      last_button_tick = HAL_GetTick();
+      poll_button();
+    }
+
+    update_led();
   }
   /* USER CODE END 3 */
 }
