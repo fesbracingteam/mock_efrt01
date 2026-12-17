@@ -48,7 +48,78 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
+typedef enum {
+    MAP_ECO = 0,
+    MAP_NORMAL = 1,
+    MAP_SPORT = 2
+} drive_map_t;
 
+volatile int8_t map_index = 0; // 0 = ECO, 1 = NORMAL, 2 = SPORT
+volatile uint8_t encoder_button_pressed = 0;
+
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
+    if (GPIO_Pin == GPIO_PIN_0) {
+        if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_3) == GPIO_PIN_RESET) {
+            if (map_index < 2) {
+                map_index++;
+            }
+        } else {
+            if (map_index > 0) {
+                map_index--;
+            }
+        }
+    }
+}
+
+static void encoder_button_task_20ms(void) {
+    static uint8_t last_state = GPIO_PIN_SET; // pretpostavka: pull-up (stisnuto = RESET)
+    uint8_t current_state = HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_2);
+
+    if (current_state == GPIO_PIN_RESET && last_state == GPIO_PIN_SET) {
+        encoder_button_pressed = 1U;
+    }
+    last_state = current_state;
+}
+
+// === FEATURE 4: RTD LED (PB10) ===
+typedef enum {
+    VCU_STATE_INIT = 0,
+    VCU_STATE_IDLE,
+    VCU_STATE_READY,
+    VCU_STATE_ERROR
+} vcu_state_t;
+
+// Privremena testna varijabla dok nema pravog CAN modela
+volatile vcu_state_t vcu_state = VCU_STATE_IDLE;
+
+static void rtd_led_task_50ms(void) {
+    static vcu_state_t prev_vcu_state = VCU_STATE_IDLE;
+    static uint32_t rtd_start_tick = 0;
+    static uint32_t rtd_duration_ms = 0;
+    static uint8_t rtd_active = 0;
+
+    uint32_t now = HAL_GetTick();
+
+    if (vcu_state != prev_vcu_state) {
+        if (vcu_state == VCU_STATE_READY) {
+            rtd_start_tick = now;
+            rtd_duration_ms = 2000U;
+            rtd_active = 1U;
+            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
+        } else if (vcu_state == VCU_STATE_ERROR) {
+            rtd_start_tick = now;
+            rtd_duration_ms = 200U;
+            rtd_active = 1U;
+            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
+        }
+        prev_vcu_state = vcu_state;
+    }
+
+    if (rtd_active && ((now - rtd_start_tick) >= rtd_duration_ms)) {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
+        rtd_active = 0U;
+    }
+}
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -109,7 +180,19 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
+	  uint32_t now = HAL_GetTick();
 
+	      static uint32_t last_btn_poll = 0;
+	      if ((now - last_btn_poll) >= 20U) {
+	          last_btn_poll = now;
+	          encoder_button_task_20ms();
+	      }
+
+	      static uint32_t last_rtd_poll = 0;
+	      if ((now - last_rtd_poll) >= 50U) {
+	          last_rtd_poll = now;
+	          rtd_led_task_50ms();
+	      }
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
