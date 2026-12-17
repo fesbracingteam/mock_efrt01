@@ -120,6 +120,61 @@ static void rtd_led_task_50ms(void) {
         rtd_active = 0U;
     }
 }
+// == Feature 5 ==
+typedef struct {
+    const char *map_name;
+    const char *vcu_name;
+    uint8_t button_flag;
+    uint32_t update_count;
+} oled_ui_state_t;
+
+volatile oled_ui_state_t oled_ui = {
+    .map_name = "ECO",
+    .vcu_name = "IDLE",
+    .button_flag = 0U,
+    .update_count = 0U
+};
+
+static const char* map_index_to_str(int8_t idx) {
+    switch (idx) {
+        case MAP_NORMAL: return "NORMAL";
+        case MAP_SPORT:  return "SPORT";
+        case MAP_ECO:
+        default:         return "ECO";
+    }
+}
+
+static const char* vcu_state_to_str(vcu_state_t st) {
+    switch (st) {
+        case VCU_STATE_INIT:  return "INIT";
+        case VCU_STATE_READY: return "READY";
+        case VCU_STATE_ERROR: return "ERROR";
+        case VCU_STATE_IDLE:
+        default:              return "IDLE";
+    }
+}
+
+static void oled_task_100ms(void) {
+    static int8_t last_map = -1;
+    static vcu_state_t last_vcu = (vcu_state_t)(-1);
+    static uint8_t last_btn = 0xFFU;
+
+    int8_t cur_map = map_index;
+    vcu_state_t cur_vcu = vcu_state;
+    uint8_t cur_btn = encoder_button_pressed;
+
+    if ((cur_map != last_map) || (cur_vcu != last_vcu) || (cur_btn != last_btn)) {
+        last_map = cur_map;
+        last_vcu = cur_vcu;
+        last_btn = cur_btn;
+
+        oled_ui.map_name = map_index_to_str(cur_map);
+        oled_ui.vcu_name = vcu_state_to_str(cur_vcu);
+        oled_ui.button_flag = cur_btn;
+        oled_ui.update_count++;
+
+    }
+}
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -193,6 +248,11 @@ int main(void)
 	          last_rtd_poll = now;
 	          rtd_led_task_50ms();
 	      }
+	      static uint32_t last_oled_poll = 0;
+	          if ((now - last_oled_poll) >= 100U) {
+	              last_oled_poll = now;
+	              oled_task_100ms();
+	          }
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
