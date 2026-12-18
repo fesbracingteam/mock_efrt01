@@ -27,7 +27,12 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+typedef enum
+{
+  IDLE = 0,
+  READY = 1,
+  ERR = 2
+} BmsState;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -35,6 +40,19 @@
 #define INA219_ADDR        (0x40U << 1)
 #define INA219_CURRENT_LSB 0.0001f
 #define CURRENT_SCALE      2000.0f
+
+#define F_OVERVOLTAGE      (1U << 0)
+#define F_UNDERVOLTAGE     (1U << 1)
+#define F_OVERTEMPERATURE  (1U << 2)
+#define F_OVERCURRENT      (1U << 3)
+#define F_VCU_TIMEOUT      (1U << 4)
+#define F_SOC_CRITICAL     (1U << 5)
+
+#define OVERVOLTAGE_V      55.0f
+#define UNDERVOLTAGE_V     10.0f
+#define OVERTEMPERATURE_C  60.0f
+#define OVERCURRENT_A      50.0f
+#define CRITICAL_SOC       5.0f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -57,6 +75,10 @@ float pack_current;
 float pack_temp;
 bool pack_temp_valid;
 static uint32_t last_sensor_tick;
+
+BmsState bms_state = IDLE;
+uint8_t bms_faults = 0;
+float soc = 80.0f;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -69,6 +91,7 @@ static void MX_SPI2_Init(void);
 /* USER CODE BEGIN PFP */
 static void sensors_init(void);
 static void read_sensors(void);
+static void check_faults(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -84,6 +107,28 @@ static void sensors_init(void)
   HAL_I2C_Mem_Write(&hi2c1, INA219_ADDR, 0x05, I2C_MEMADD_SIZE_8BIT, cal, 2, 10);
 
   last_sensor_tick = HAL_GetTick();
+}
+
+static void check_faults(void)
+{
+  uint8_t faults = 0;
+
+  if (pack_voltage > OVERVOLTAGE_V) faults |= F_OVERVOLTAGE;
+  if (pack_voltage < UNDERVOLTAGE_V) faults |= F_UNDERVOLTAGE;
+  if (!pack_temp_valid || pack_temp > OVERTEMPERATURE_C) faults |= F_OVERTEMPERATURE;
+  if (pack_current > OVERCURRENT_A) faults |= F_OVERCURRENT;
+  if (soc < CRITICAL_SOC) faults |= F_SOC_CRITICAL;
+
+  if (bms_state == IDLE)
+  {
+    bms_faults = faults;
+    if (bms_faults & F_SOC_CRITICAL) bms_state = ERR;
+  }
+  else if (bms_state == READY)
+  {
+    bms_faults |= faults;
+    if (bms_faults != 0) bms_state = ERR;
+  }
 }
 
 static void read_sensors(void)
@@ -112,6 +157,8 @@ static void read_sensors(void)
     pack_temp = 1.0f / inv_t - 273.15f;
     pack_temp_valid = true;
   }
+
+  check_faults();
 }
 /* USER CODE END 0 */
 
