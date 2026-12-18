@@ -49,6 +49,11 @@ typedef enum
 #define VCU_TIMEOUT_MS 150
 #define VCU_WATCHDOG_ENABLE 0 /*ovo ce biti postavljeno u 1 kad omogucimo CAN*/
 
+        /*potrebno za feature-7 : CAN communication*/
+#define CAN_LOOPBACK 1 /*Inace mora biti 0, 1 je tu zbog testiranja*/
+#define CS_LOW()   HAL_GPIO_WritePin(CAN_CS_GPIO_Port, CAN_CS_Pin, GPIO_PIN_RESET)
+#define CS_HIGH()  HAL_GPIO_WritePin(CAN_CS_GPIO_Port, CAN_CS_Pin, GPIO_PIN_SET)
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -71,6 +76,16 @@ float power_limit = 0.0f;
 uint8_t bms_faults = 0;
 
 uint32_t last_vcu_rx_tick = 0;
+
+uint8_t can_ok = 0;  /*Ako je MCP uspjesno postavljen prelazi u 1*/
+uint8_t can_stat = 0; /*CAN stat nakon reseta*/
+uint32_t can_rx_count = 0; 
+uint16_t can_power_request = 0;
+
+uint8_t fake_vcu = 1;
+float pack_voltage = 0.0f;
+float pack_current = 0.0f;
+float temperature = 25.0f;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -194,7 +209,7 @@ static void update_led(void){
 
 }
 
-          /*Funkcija provjere watchdoga*/
+          /*Funkcija provjere watchdoga | FEATURE - 6*/
 
 static void check_watchdog(void){
 
@@ -206,6 +221,163 @@ static void check_watchdog(void){
   if(HAL_GetTick() - last_vcu_rx_tick > VCU_TIMEOUT_MS)
   {
     bms_faults |=F_VCU_TIMEOUT;
+  }
+}
+
+      /*FEATURE 7 - CAN COMMUNICATION - potrebni driveri*/
+
+static void mcp_write_n(uint8_t reg, uint8_t *data, uint8_t len)
+{
+  uint8_t hdr[2] = {0x02, reg};                    
+  CS_LOW();
+  HAL_SPI_Transmit(&hspi2, hdr, 2, 10);
+  HAL_SPI_Transmit(&hspi2, data, len, 10);
+  CS_HIGH();
+}
+
+static void mcp_write(uint8_t reg, uint8_t value)
+{
+  mcp_write_n(reg, &value, 1);
+}
+
+static void mcp_read_n(uint8_t reg, uint8_t *data, uint8_t len)
+{
+  uint8_t hdr[2] = {0x03, reg};                   
+  CS_LOW();
+  HAL_SPI_Transmit(&hspi2, hdr, 2, 10);
+  HAL_SPI_Receive(&hspi2, data, len, 10);
+  CS_HIGH();
+}
+
+static uint8_t mcp_read(uint8_t reg)
+{
+  uint8_t value = 0;
+  mcp_read_n(reg, &value, 1);
+  return value;
+}
+
+static void mcp_command(uint8_t cmd)               
+{
+  CS_LOW();
+  HAL_SPI_Transmit(&hspi2, &cmd, 1, 10);
+  CS_HIGH();
+}
+
+static void mcp_clear_flag(uint8_t flag)           
+{
+  uint8_t msg[4] = {0x05, 0x2C, flag, 0x00};
+  CS_LOW();
+  HAL_SPI_Transmit(&hspi2, msg, 4, 10);
+  CS_HIGH();
+}
+
+static void mcp_set_id(uint8_t reg, uint16_t id)  
+{
+  uint8_t d[4] = {id >> 3, (id & 0x07) << 5, 0, 0};
+  mcp_write_n(reg, d, 4);
+}
+
+static uint8_t mcp_init(void)
+{
+  uint8_t mode = CAN_LOOPBACK ? 0x40 : 0x00;       
+
+  CS_HIGH();
+  mcp_command(0xC0);                             
+  HAL_Delay(10);
+  can_stat = mcp_read(0x0E);                      
+  if ((can_stat & 0xE0) != 0x80) return 0;         
+
+  mcp_write(0x2A, 0x00);                           
+  mcp_write(0x29, 0x91);                           
+  mcp_write(0x28, 0x01);                           
+
+  mcp_set_id(0x20, 0x7FF);                         
+  mcp_set_id(0x24, 0x7FF);                         
+
+  const uint8_t filters[6] = {0x00, 0x04, 0x08, 0x10, 0x14, 0x18};
+  for (int i = 0; i < 6; i++) mcp_set_id(filters[i], 0x200);   
+
+  mcp_write(0x60, 0x00);                          
+  mcp_write(0x70, 0x00);                           
+
+  mcp_write(0x0F, mode);                           
+  HAL_Delay(10);
+  return (mcp_read(0x0E) & 0xE0) == mode;
+}
+
+static void can_send(uint8_t buf, uint16_t id, uint8_t *data)
+{
+  uint8_t ctrl = 0x30 + 0x10 * buf;                
+  if (mcp_read(ctrl) & 0x08) return;               
+
+  uint8_t f[13] = {id >> 3, (id & 0x07) << 5, 0, 0, 8};   
+  for (int i = 0; i < 8; i++) f[5 + i] = data[i];
+
+  mcp_write_n(ctrl + 1, f, 13);
+  mcp_command(0x80 | (1 << buf));                  
+}
+
+static void handle_rx(uint8_t reg, uint8_t flag);   
+
+static void can_receive(void)
+{
+  uint8_t flags = mcp_read(0x2C);                  
+  if (flags & 0x01) handle_rx(0x61, 0x01);         
+  if (flags & 0x02) handle_rx(0x71, 0x02);         
+}
+
+     /*Metode CAN COMMUNICATION*/
+
+     /*Funkcija za sprjecavanje overflowa*/
+static uint16_t to_u16(float x)                    
+{
+  if (x < 0.0f) return 0;
+  if (x > 65535.0f) return 65535;
+  return (uint16_t)x;
+}
+
+    /*Big endian*/
+static void put_u16(uint8_t *d, uint16_t v)        
+{
+  d[0] = v >> 8;
+  d[1] = v & 0xFF;
+}
+
+    /*Funkcija za slanje poruka*/
+
+static void send_bms_messages(void)
+{
+  uint8_t d[8] = {0};                              // 0x100 BMS_STATUS
+  d[0] = bms_state;
+  d[1] = (bms_state == READY) ? 1 : 0;             
+  put_u16(&d[2], to_u16(soc * 10.0f));
+  put_u16(&d[4], to_u16(power_limit));
+  float t = temperature + 40.0f;                   
+  if (t < 0.0f) t = 0.0f;
+  if (t > 255.0f) t = 255.0f;
+  d[6] = (uint8_t)t;
+  d[7] = bms_faults;
+  can_send(0, 0x100, d);
+
+  uint8_t m[8] = {0};                              // 0x101 BMS_MEASUREMENTS
+  put_u16(&m[0], to_u16(pack_voltage * 10.0f));
+  put_u16(&m[2], to_u16(pack_current * 10.0f));
+  put_u16(&m[4], to_u16(pack_voltage * pack_current));
+  can_send(1, 0x101, m);
+}
+
+static void handle_rx(uint8_t reg, uint8_t flag)
+{
+  uint8_t f[13];
+  mcp_read_n(reg, f, 13);                          
+  mcp_clear_flag(flag);                         
+
+  uint16_t id = (f[0] << 3) | (f[1] >> 5);
+  if (id == 0x200 && (f[4] & 0x0F) == 8)
+  {
+    can_power_request = (f[11] << 8) | f[12];      
+    last_vcu_rx_tick = HAL_GetTick();             
+    can_rx_count++;
   }
 }
 
@@ -245,6 +417,7 @@ int main(void)
   MX_SPI2_Init();
   /* USER CODE BEGIN 2 */
   set_state(IDLE);
+  can_ok = mcp_init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -254,6 +427,26 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+
+    static uint32_t last_can_tick = 0;
+
+    can_receive();
+
+    if(HAL_GetTick() - last_can_tick >= 100)
+    {
+      last_can_tick = HAL_GetTick();
+      send_bms_messages();
+    }
+
+    #if CAN_LOOPBACK 
+      if(fake_vcu)
+      {
+        uint8_t test[8] = {0,0,0,0,0,0,0x04,0xD2};
+        can_send(2,0x200,test);
+      }
+    #endif
+  
+
     static uint32_t last_power_tick = 0;
 
     if (HAL_GetTick() - last_power_tick >= 100)
