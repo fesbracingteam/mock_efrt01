@@ -21,7 +21,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include <math.h>
+#include <stdbool.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -31,7 +32,9 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define INA219_ADDR        (0x40U << 1)
+#define INA219_CURRENT_LSB 0.0001f
+#define CURRENT_SCALE      2000.0f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -41,28 +44,75 @@
 
 /* Private variables ---------------------------------------------------------*/
 ADC_HandleTypeDef hadc1;
+DMA_HandleTypeDef hdma_adc1;
 
 I2C_HandleTypeDef hi2c1;
 
 SPI_HandleTypeDef hspi2;
 
 /* USER CODE BEGIN PV */
-
+volatile uint16_t adc_dma[2];
+float pack_voltage;
+float pack_current;
+float pack_temp;
+bool pack_temp_valid;
+static uint32_t last_sensor_tick;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_SPI2_Init(void);
 /* USER CODE BEGIN PFP */
-
+static void sensors_init(void);
+static void read_sensors(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static void sensors_init(void)
+{
+  uint8_t cfg[2] = {0x39, 0x9F};
+  uint8_t cal[2] = {0x10, 0x00};
 
+  HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_dma, 2);
+
+  HAL_I2C_Mem_Write(&hi2c1, INA219_ADDR, 0x00, I2C_MEMADD_SIZE_8BIT, cfg, 2, 10);
+  HAL_I2C_Mem_Write(&hi2c1, INA219_ADDR, 0x05, I2C_MEMADD_SIZE_8BIT, cal, 2, 10);
+
+  last_sensor_tick = HAL_GetTick();
+}
+
+static void read_sensors(void)
+{
+  uint8_t data[2];
+  int16_t raw_current = 0;
+
+  pack_voltage = adc_dma[0] * (60.0f / 4095.0f);
+
+  if (HAL_I2C_Mem_Read(&hi2c1, INA219_ADDR, 0x04, I2C_MEMADD_SIZE_8BIT, data, 2, 10) == HAL_OK)
+  {
+    raw_current = (int16_t)((data[0] << 8) | data[1]);
+  }
+  pack_current = raw_current * INA219_CURRENT_LSB * CURRENT_SCALE;
+
+  if (adc_dma[1] == 0 || adc_dma[1] >= 4095)
+  {
+    pack_temp_valid = false;
+    pack_temp = 0.0f;
+  }
+  else
+  {
+    float r_ntc = 10000.0f * adc_dma[1] / (4095.0f - adc_dma[1]);
+    float inv_t = 1.0f / 298.15f + logf(r_ntc / 10000.0f) / 3950.0f;
+
+    pack_temp = 1.0f / inv_t - 273.15f;
+    pack_temp_valid = true;
+  }
+}
 /* USER CODE END 0 */
 
 /**
@@ -94,11 +144,12 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_ADC1_Init();
   MX_I2C1_Init();
   MX_SPI2_Init();
   /* USER CODE BEGIN 2 */
-
+  sensors_init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -108,6 +159,12 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    uint32_t now = HAL_GetTick();
+    if (now - last_sensor_tick >= 50U)
+    {
+      last_sensor_tick = now;
+      read_sensors();
+    }
   }
   /* USER CODE END 3 */
 }
@@ -189,14 +246,14 @@ static void MX_ADC1_Init(void)
   hadc1.Instance = ADC1;
   hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;
   hadc1.Init.Resolution = ADC_RESOLUTION_12B;
-  hadc1.Init.ScanConvMode = DISABLE;
-  hadc1.Init.ContinuousConvMode = DISABLE;
+  hadc1.Init.ScanConvMode = ENABLE;
+  hadc1.Init.ContinuousConvMode = ENABLE;
   hadc1.Init.DiscontinuousConvMode = DISABLE;
   hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
   hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
   hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
-  hadc1.Init.NbrOfConversion = 1;
-  hadc1.Init.DMAContinuousRequests = DISABLE;
+  hadc1.Init.NbrOfConversion = 2;
+  hadc1.Init.DMAContinuousRequests = ENABLE;
   hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
   if (HAL_ADC_Init(&hadc1) != HAL_OK)
   {
@@ -207,7 +264,16 @@ static void MX_ADC1_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_0;
   sConfig.Rank = 1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_3CYCLES;
+  sConfig.SamplingTime = ADC_SAMPLETIME_84CYCLES;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure for the selected ADC regular channel its corresponding rank in the sequencer and its sample time.
+  */
+  sConfig.Channel = ADC_CHANNEL_4;
+  sConfig.Rank = 2;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
     Error_Handler();
@@ -287,6 +353,22 @@ static void MX_SPI2_Init(void)
   /* USER CODE BEGIN SPI2_Init 2 */
 
   /* USER CODE END SPI2_Init 2 */
+
+}
+
+/**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA2_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA2_Stream0_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA2_Stream0_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA2_Stream0_IRQn);
 
 }
 
