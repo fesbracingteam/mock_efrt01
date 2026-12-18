@@ -30,17 +30,20 @@ typedef enum
 {
   IDLE = 0,
   READY = 1,
-  ERR = 2
+  ERR = 2  /* ERR because ERROR is taken by HAL */
 } BmsState;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-         /* potrebno za feature-4 : limit power*/
+         /* Feature-4 : limit power*/
+
 #define PACK_CAPACITY_WH 5.0f
 #define MIN_DISCHARGE_TIME_S 30.0f
 #define MAX_POWER_W 1000.0f
-        /*potrebno za feature-5 : state machine*/
+
+        /* Feature-5 : state machine*/
+        
 #define RELAY_ON GPIO_PIN_SET
 #define RELAY_OFF GPIO_PIN_RESET
 
@@ -101,7 +104,7 @@ static void MX_SPI2_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-       /*Funkcija update_power_limit za feature-4*/
+       /*Feature-4 : Methode for calculating and updating power_limit */
 static void update_power_limit(void)
 {
   float energy_J = (soc / 100.0f) * PACK_CAPACITY_WH * 3600.0f;
@@ -119,7 +122,7 @@ static void update_power_limit(void)
   }
 }
 
-       /*Funkcija set_state za feature-5*/
+       /* Feature-5 : Methode for setting state in state machine */
 
 static void set_state(BmsState new_state)
 {
@@ -136,7 +139,7 @@ static void set_state(BmsState new_state)
   if (new_state == READY) last_vcu_rx_tick = HAL_GetTick(); /*resetira watchdog*/
 }
 
-     /*Funkcija za tipkalo koja ulazi u READY iz IDLE ili u IDLE iz ERROR uz uvjete gresaka*/
+     /* Feature-5 : Methode for handling button press - on button press go to READY if in IDLE - on button press go to IDLE && clear faults if in ERR*/
 
 static void on_button_press(void){
   
@@ -150,7 +153,7 @@ static void on_button_press(void){
   }
 }
 
-     /*Funkcija za button debouncing*/
+     /* Feature-5 : Methode for button debouncing */
 
 static void poll_button(void){
 
@@ -174,7 +177,7 @@ static void poll_button(void){
   }
 }
 
-        /*Funkcija za kontrolu LED indikacije stanja*/
+        /* Feature-5 : Methode for LED2 control */
 
 static void update_led(void){
 
