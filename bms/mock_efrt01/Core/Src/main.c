@@ -53,6 +53,7 @@ typedef enum
 #define OVERTEMPERATURE_C  60.0f
 #define OVERCURRENT_A      50.0f
 #define CRITICAL_SOC       5.0f
+#define PACK_CAPACITY_WH   5.0f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -72,6 +73,7 @@ SPI_HandleTypeDef hspi2;
 volatile uint16_t adc_dma[2];
 float pack_voltage;
 float pack_current;
+float pack_power;
 float pack_temp;
 bool pack_temp_valid;
 static uint32_t last_sensor_tick;
@@ -92,6 +94,7 @@ static void MX_SPI2_Init(void);
 static void sensors_init(void);
 static void read_sensors(void);
 static void check_faults(void);
+static void update_soc(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -107,6 +110,22 @@ static void sensors_init(void)
   HAL_I2C_Mem_Write(&hi2c1, INA219_ADDR, 0x05, I2C_MEMADD_SIZE_8BIT, cal, 2, 10);
 
   last_sensor_tick = HAL_GetTick();
+}
+
+static void update_soc(void)
+{
+  if (bms_state == IDLE)
+  {
+    soc += 0.05f;
+  }
+  else if (bms_state == READY)
+  {
+    float delta = (pack_power * 0.1f) / (PACK_CAPACITY_WH * 3600.0f) * 100.0f;
+    soc -= delta;
+  }
+
+  if (soc < 0.0f) soc = 0.0f;
+  if (soc > 100.0f) soc = 100.0f;
 }
 
 static void check_faults(void)
@@ -143,6 +162,7 @@ static void read_sensors(void)
     raw_current = (int16_t)((data[0] << 8) | data[1]);
   }
   pack_current = raw_current * INA219_CURRENT_LSB * CURRENT_SCALE;
+  pack_power = pack_voltage * pack_current;
 
   if (adc_dma[1] == 0 || adc_dma[1] >= 4095)
   {
@@ -211,6 +231,13 @@ int main(void)
     {
       last_sensor_tick = now;
       read_sensors();
+    }
+
+    static uint32_t last_soc_tick = 0;
+    if (now - last_soc_tick >= 100U)
+    {
+      last_soc_tick = now;
+      update_soc();
     }
   }
   /* USER CODE END 3 */
