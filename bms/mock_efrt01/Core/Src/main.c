@@ -50,7 +50,7 @@ typedef enum
         /*potrebno za feature-6 : CAN Watchdog*/
 #define F_VCU_TIMEOUT (1u << 4)
 #define VCU_TIMEOUT_MS 150
-#define VCU_WATCHDOG_ENABLE 0 /*ovo ce biti postavljeno u 1 kad omogucimo CAN*/
+#define VCU_WATCHDOG_ENABLE 0 /* Change to 1 when CAN connected*/
 
         /*potrebno za feature-7 : CAN communication*/
 #define CAN_LOOPBACK 1 /*Inace mora biti 0, 1 je tu zbog testiranja*/
@@ -212,11 +212,11 @@ static void update_led(void){
 
 }
 
-          /*Funkcija provjere watchdoga | FEATURE - 6*/
+          /* Methode for Watchdog check */
 
 static void check_watchdog(void){
 
-  if(bms_state != READY)
+  if(bms_state != READY)  /* Watchdog functional only in state == READY */
   {
     return ;
   }
