@@ -100,6 +100,7 @@ static void MPU_Config(void);
 uint8_t Pedal_ReadSensors(void);
 void Pedal_ImplausibilityCheck(void);
 void Pedal_ConvertToPercentage(void);
+static void sensor_read(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -235,7 +236,8 @@ int main(void)
   MX_TIM3_Init();
   MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
-
+  //HAL_ADCEx_Calibration_Start(&hadc1, ADC_CALIB_OFFSET, ADC_SINGLE_ENDED);
+  uint32_t last_sensor_read = HAL_GetTick();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -243,6 +245,11 @@ int main(void)
   while (1)
   {
     uint32_t current_time = HAL_GetTick();
+    if (HAL_GetTick() - last_sensor_read >= 50)
+      {
+          last_sensor_read = HAL_GetTick();
+          sensor_read();
+      }
 
     if ((current_time - last_pedal_check) >= 50U){
       last_pedal_check = current_time;
@@ -324,6 +331,32 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+
+//feature 1
+static void sensor_read(void)
+{
+    HAL_ADC_Start(&hadc1);
+
+    if (HAL_ADC_PollForConversion(&hadc1, 5) == HAL_OK)
+    {
+        pedal1_pct = HAL_ADC_GetValue(&hadc1) * (100.0f / 65535.0f);
+
+        if (HAL_ADC_PollForConversion(&hadc1, 5) == HAL_OK)
+        {
+            pedal2_pct = HAL_ADC_GetValue(&hadc1) * (100.0f / 65535.0f);
+        }
+        else
+        {
+            pedal2_pct = 0;
+        }
+    }
+    else
+    {
+        pedal1_pct = 0;
+        pedal2_pct = 0;
+    }
+    HAL_ADC_Stop(&hadc1);
+}
 
 /* USER CODE END 4 */
 
