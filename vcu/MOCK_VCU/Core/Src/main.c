@@ -51,6 +51,8 @@
 #define PEDAL2_ADC_MIN            0.0f
 #define PEDAL2_ADC_MAX            65535.0f
 
+#define MAX_POWER_W               1000
+
 typedef enum
 {
     VCU_STATE_INIT = 0,
@@ -100,6 +102,7 @@ static void MPU_Config(void);
 uint8_t Pedal_ReadSensors(void);
 void Pedal_ImplausibilityCheck(void);
 void Pedal_ConvertToPercentage(void);
+void MotorOutput(void);
 static void sensor_read(void);
 /* USER CODE END PFP */
 
@@ -236,6 +239,7 @@ int main(void)
   MX_TIM3_Init();
   MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
+  HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
   //HAL_ADCEx_Calibration_Start(&hadc1, ADC_CALIB_OFFSET, ADC_SINGLE_ENDED);
   uint32_t last_sensor_read = HAL_GetTick();
   /* USER CODE END 2 */
@@ -263,6 +267,8 @@ int main(void)
       {
           gas_request = 0.0f;
       }
+
+      MotorOutput();
     }
     /* USER CODE END WHILE */
 
@@ -332,6 +338,27 @@ void SystemClock_Config(void)
 
 /* USER CODE BEGIN 4 */
 
+
+
+//feature 5
+void MotorOutput(){
+
+  uint16_t final_power_W = 500; //change when other features are implemented
+
+  if(vcu_state == VCU_STATE_ERROR || vcu_state == VCU_STATE_IDLE){
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
+  }
+
+  else if(vcu_state == VCU_STATE_ACTIVE){
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
+
+    float frac = final_power_W / (float)MAX_POWER_W;
+    if(frac > 1.0f) frac = 1.0f;
+      __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1,(uint32_t)(frac * __HAL_TIM_GET_AUTORELOAD(&htim3)));
+    
+  }
 //feature 1
 static void sensor_read(void)
 {
