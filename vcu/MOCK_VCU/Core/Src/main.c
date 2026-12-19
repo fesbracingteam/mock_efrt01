@@ -82,7 +82,7 @@ static uint8_t pedal_fault_active = 0;
 float pedal1_pct = 0.0f;
 float pedal2_pct = 0.0f;
 
-float gas_request = 0.0f;
+float gas_request = 0.0f;//volotile bi trialo bit ja msln
 
 uint32_t vcu_faults = 0;
 
@@ -90,6 +90,9 @@ uint32_t pedal1_raw = 0;
 uint32_t pedal2_raw = 0;
 
 uint32_t last_pedal_check = 0U;
+
+volatile uint16_t desired_power_W = 0;
+volatile uint8_t  map_mode = 1;
 
 VCU_State_t vcu_state = VCU_STATE_INIT;
 
@@ -267,7 +270,7 @@ int main(void)
       {
           gas_request = 0.0f;
       }
-
+      PowerMaps();
       MotorOutput();
     }
     /* USER CODE END WHILE */
@@ -339,6 +342,29 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 
 
+void PowerMaps(){
+  HAL_ADC_Start(&hadc1);
+  
+  if(HAL_ADC_PollForConversion(&hadc1, 5) == HAL_OK){
+    gas_frac = HAL_ADC_GetValue(&hadc1) / 100.0f;
+
+    if(requested_map == 0) 
+      mapped_frac = pow(gas_frac, 2); //ECO
+
+    else if(requested_map == 1)
+      mapped_frac = gas_frac ; //NORMAL
+
+    else 
+      mapped_frac = sqrt(gas_frac); //SPORT
+  }
+  else{
+    gas_frac = 0;
+    mapped_frac = 0;
+  }
+
+  HAL_ADC_Stop(&hadc1);
+  desired_power_W = mapped_frac * MAX_POWER_W;
+}
 
 //feature 5
 void MotorOutput(){
