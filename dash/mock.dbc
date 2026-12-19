@@ -1,0 +1,105 @@
+VERSION "2.0"
+
+
+NS_ :
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	CAT_DEF_
+	CAT_
+	FILTER
+	BA_DEF_DEF_
+	EV_DATA_
+	ENVVAR_DATA_
+	SGTYPE_
+	SGTYPE_VAL_
+	BA_DEF_SGTYPE_
+	BA_SGTYPE_
+	SIG_TYPE_REF_
+	VAL_TABLE_
+	SIG_GROUP_
+	SIG_VALTYPE_
+	SIGTYPE_VALTYPE_
+	BO_TX_BU_
+	BA_DEF_REL_
+	BA_REL_
+	BA_DEF_DEF_REL_
+	BU_SG_REL_
+	BU_EV_REL_
+	BU_BO_REL_
+	SG_MUL_VAL_
+
+BS_:
+
+BU_: BMS_Master VCU Dashboard
+
+
+BO_ 256 BMS_STATUS: 8 BMS_Master
+ SG_ bms_state : 7|8@0+ (1,0) [0|2] "" VCU,Dashboard
+ SG_ air_state : 15|8@0+ (1,0) [0|1] "" VCU,Dashboard
+ SG_ soc : 23|16@0+ (0.1,0) [0|100] "%" VCU,Dashboard
+ SG_ power_limit : 39|16@0+ (1,0) [0|65535] "W" VCU,Dashboard
+ SG_ pack_temp : 55|8@0+ (1,-40) [-40|215] "degC" VCU,Dashboard
+ SG_ bms_faults : 63|8@0+ (1,0) [0|255] "" VCU,Dashboard
+
+BO_ 257 BMS_MEASUREMENTS: 8 BMS_Master
+ SG_ pack_voltage : 7|16@0+ (0.1,0) [0|6553.5] "V" Dashboard
+ SG_ pack_current : 23|16@0+ (0.1,0) [0|6553.5] "A" Dashboard
+ SG_ pack_power : 39|16@0+ (1,0) [0|65535] "W" Dashboard
+
+BO_ 512 VCU_STATUS: 8 VCU
+ SG_ vcu_state : 7|8@0+ (1,0) [0|2] "" BMS_Master,Dashboard
+ SG_ map_mode : 15|8@0+ (1,0) [0|2] "" BMS_Master,Dashboard
+ SG_ vcu_faults : 23|8@0+ (1,0) [0|255] "" BMS_Master,Dashboard
+ SG_ gas_request : 39|16@0+ (0.1,0) [0|100] "%" BMS_Master,Dashboard
+ SG_ power_request : 55|16@0+ (1,0) [0|65535] "W" BMS_Master,Dashboard
+
+BO_ 513 VCU_SENSORS: 8 VCU
+ SG_ pedal1_pct : 7|16@0+ (0.1,0) [0|100] "%" Dashboard
+ SG_ pedal2_pct : 23|16@0+ (0.1,0) [0|100] "%" Dashboard
+ SG_ wheel_speed : 39|16@0+ (1,0) [0|65535] "RPM" Dashboard
+
+BO_ 768 DASH_STATUS: 8 Dashboard
+ SG_ requested_map : 7|8@0+ (1,0) [0|2] "" VCU
+ SG_ dash_state : 15|8@0+ (1,0) [0|1] "" Vector__XXX
+
+
+CM_ "Mock CAN network for the FESB Racing recruitment task. Source of truth for layout: spec-can-protocol.md v2.0. 500 kbps, standard 11-bit IDs, big-endian (Motorola) multi-byte values.";
+CM_ BU_ BMS_Master "Mock BMS Master, Nucleo-F446RE, ID block 0x100-0x10F.";
+CM_ BU_ VCU "Mock VCU, Nucleo-H743ZI2, ID block 0x200-0x20F.";
+CM_ BU_ Dashboard "Dashboard, Nucleo-F767ZI, ID block 0x300-0x30F.";
+CM_ BO_ 256 "Bytes 0-7 all used. Monitored by VCU (timeout 300 ms) and Dashboard (500 ms).";
+CM_ BO_ 257 "Bytes 6-7 reserved, transmitted as 0x0000.";
+CM_ BO_ 512 "Byte 3 reserved, transmitted as 0x00. Monitored by BMS (timeout 150 ms) and Dashboard (500 ms).";
+CM_ BO_ 513 "Bytes 6-7 reserved, transmitted as 0x0000.";
+CM_ BO_ 768 "Bytes 2-7 reserved, transmitted as 0x00. Sent at 10 Hz even when requested_map does not change.";
+CM_ SG_ 256 bms_faults "Bitmask. bit0 OVERVOLTAGE, bit1 UNDERVOLTAGE, bit2 OVERTEMPERATURE, bit3 OVERCURRENT, bit4 VCU_TIMEOUT, bit5 SOC_CRITICAL, bits 6-7 reserved.";
+CM_ SG_ 256 power_limit "Maximum power the BMS permits. 0 in ERROR.";
+CM_ SG_ 257 pack_power "Calculated by the BMS as pack_voltage x pack_current.";
+CM_ SG_ 512 vcu_faults "Bitmask. bit0 reserved, bit1 PEDAL_IMPLAUSIBILITY, bit2 BMS_TIMEOUT, bit3 BMS_ERROR, bits 4-7 reserved.";
+CM_ SG_ 512 power_request "Final value after the BMS power limit is applied.";
+CM_ SG_ 768 requested_map "Authoritative map selection. The VCU has no local map input.";
+
+BA_DEF_ "BusType" STRING ;
+BA_DEF_ "Baudrate" INT 0 1000000;
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 10000;
+BA_DEF_ BO_ "GenMsgSendType" ENUM "Cyclic","IfActive","NoMsgSendType";
+BA_DEF_DEF_ "BusType" "CAN";
+BA_DEF_DEF_ "Baudrate" 500000;
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_DEF_DEF_ "GenMsgSendType" "Cyclic";
+BA_ "Baudrate" 500000;
+BA_ "GenMsgCycleTime" BO_ 256 100;
+BA_ "GenMsgCycleTime" BO_ 257 100;
+BA_ "GenMsgCycleTime" BO_ 512 50;
+BA_ "GenMsgCycleTime" BO_ 513 50;
+BA_ "GenMsgCycleTime" BO_ 768 100;
+
+VAL_ 256 bms_state 0 "IDLE" 1 "READY" 2 "ERROR" ;
+VAL_ 256 air_state 0 "OPEN" 1 "CLOSED" ;
+VAL_ 512 vcu_state 0 "IDLE" 1 "READY" 2 "ERROR" ;
+VAL_ 512 map_mode 0 "ECO" 1 "NORMAL" 2 "SPORT" ;
+VAL_ 768 requested_map 0 "ECO" 1 "NORMAL" 2 "SPORT" ;
+VAL_ 768 dash_state 0 "INIT" 1 "ACTIVE" ;
