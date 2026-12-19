@@ -47,6 +47,11 @@ typedef enum
 #define RELAY_ON GPIO_PIN_SET
 #define RELAY_OFF GPIO_PIN_RESET
 
+        /*potrebno za feature-6 : CAN Watchdog*/
+#define F_VCU_TIMEOUT (1u << 4)
+#define VCU_TIMEOUT_MS 150
+#define VCU_WATCHDOG_ENABLE 0 /* Change to 1 when CAN connected*/
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -67,6 +72,8 @@ float soc = 80.0f;
 float power_limit = 0.0f;
 
 uint8_t bms_faults = 0;
+
+uint32_t last_vcu_rx_tick = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -113,6 +120,8 @@ static void set_state(BmsState new_state)
 
   HAL_GPIO_WritePin(AIR_POS_GPIO_Port, AIR_POS_Pin, relay);
   HAL_GPIO_WritePin(AIR_NEG_GPIO_Port, AIR_NEG_Pin, relay);
+
+  if (new_state == READY) last_vcu_rx_tick = HAL_GetTick(); /*resetira watchdog*/
 }
 
      /* Feature-5 : Methode for handling button press - on button press go to READY if in IDLE - on button press go to IDLE && clear faults if in ERR*/
@@ -187,6 +196,22 @@ static void update_led(void){
   }
 
 }
+
+          /* Methode for Watchdog check */
+
+static void check_watchdog(void){
+
+  if(bms_state != READY)  /* Watchdog functional only in state == READY */
+  {
+    return ;
+  }
+
+  if(HAL_GetTick() - last_vcu_rx_tick > VCU_TIMEOUT_MS)
+  {
+    bms_faults |=F_VCU_TIMEOUT;
+  }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -238,6 +263,14 @@ int main(void)
     {
       last_power_tick = HAL_GetTick();
       update_power_limit();
+    }
+
+    static uint32_t last_wdg_tick = 0;
+
+    if (VCU_WATCHDOG_ENABLE && HAL_GetTick() - last_wdg_tick >= 50)
+    {
+      last_wdg_tick = HAL_GetTick();
+      check_watchdog();
     }
 
     static uint32_t last_button_tick = 0;
