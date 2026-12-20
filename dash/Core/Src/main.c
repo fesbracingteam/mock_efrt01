@@ -47,6 +47,7 @@
 /* USER CODE BEGIN PV */
 dash_data_t d;
 uint32_t last_check_tick = 0;
+uint32_t last_tx_tick = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -107,14 +108,12 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  if (mcp2515_rx_available()) {
-	         uint32_t id;
-	         uint8_t dlc, data[8];
-	         mcp2515_read_frame(&id, &dlc, data);
-	         dash_data_parse(&d, id, dlc, data);
-	     }
-
-  }
+    if (mcp2515_rx_available()) {
+        uint32_t id;
+        uint8_t dlc, data[8];
+        mcp2515_read_frame(&id, &dlc, data);
+        dash_data_parse(&d, id, dlc, data);
+    }
 
     if (HAL_GetTick() - last_check_tick >= 100) {
         last_check_tick = HAL_GetTick();
@@ -146,8 +145,8 @@ int main(void)
         mcp2515_send_frame(0x300, 8, tx);
     }
   /* USER CODE END 3 */
+  }
 }
-
 /**
   * @brief System Clock Configuration
   * @retval None
