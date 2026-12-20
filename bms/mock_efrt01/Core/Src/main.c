@@ -114,7 +114,7 @@ static void set_state(BmsState new_state)
   bms_state = new_state;
 
   GPIO_PinState relay  = RELAY_OFF;
-  if (new_state = READY){
+  if (new_state == READY){
        relay = RELAY_ON;
   }
 
