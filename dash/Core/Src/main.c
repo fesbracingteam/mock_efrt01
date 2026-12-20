@@ -46,6 +46,7 @@
 
 /* USER CODE BEGIN PV */
 dash_data_t d;
+uint32_t last_check_tick = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -114,6 +115,24 @@ int main(void)
 	     }
 
   }
+
+    if (HAL_GetTick() - last_check_tick >= 100) {
+        last_check_tick = HAL_GetTick();
+
+        /* BMS */
+        if (!d.bms_data_valid || (HAL_GetTick() - d.last_bms_rx_tick) > 500) {
+            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_RESET);  // LD1 off
+        } else {
+            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_SET);     // LD1 on
+        }
+
+        /* VCU */
+        if (!d.vcu_data_valid || (HAL_GetTick() - d.last_vcu_rx_tick) > 500) {
+            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_RESET);  // LD2 off
+        } else {
+            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_SET);     // LD2 on
+        }
+    }
   /* USER CODE END 3 */
 }
 
