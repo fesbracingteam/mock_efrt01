@@ -159,9 +159,27 @@ bool mcp2515_send_frame(uint32_t id, uint8_t dlc, const uint8_t *data)
 {
     if (dlc > 8) dlc = 8;
 
-    /* 1. LOAD TX0 header: CS↓ → send 0x40 + 5 bytes → CS↑ */
+    /* Which TX buffer is free? (TXxIF = 1 means free) */
+    uint8_t intf = mcp2515_read_reg(MCP_REG_CANINTF);
+
+    uint8_t load_cmd, rts_cmd;
+
+    if (intf & 0x08) {         // TX0IF → TX0 free
+        load_cmd = 0x40;       // LOAD TX0 header
+        rts_cmd  = 0x81;       // RTS TX0
+    } else if (intf & 0x10) {  // TX1IF → TX1 free
+        load_cmd = 0x42;       // LOAD TX1 header
+        rts_cmd  = 0x82;       // RTS TX1
+    } else if (intf & 0x20) {  // TX2IF → TX2 free
+        load_cmd = 0x44;       // LOAD TX2 header
+        rts_cmd  = 0x84;       // RTS TX2
+    } else {
+        return false;           // all three busy → drop frame
+    }
+
+    /* 1. LOAD header */
     uint8_t hdr[6];
-    hdr[0] = MCP_CMD_LOAD_TX0;                          /* instruction */
+    hdr[0] = load_cmd;                          /* instruction */
     hdr[1] = (uint8_t)((id >> 3) & 0xFF);
     hdr[2] = (uint8_t)((id & 0x07) << 4);               /* SIDL */
     hdr[3] = 0x00;                                      /* EID8 (unused) */
@@ -172,9 +190,9 @@ bool mcp2515_send_frame(uint32_t id, uint8_t dlc, const uint8_t *data)
     HAL_SPI_Transmit(&hspi3, hdr, 6, 100);
     cs_high();
 
-    /* 2. LOAD TX0 data: CS↓ → send 0x42 + 8 bytes → CS↑ */
+    /* 2. LOAD data */
     uint8_t dt[9];
-    dt[0] = MCP_CMD_LOAD_TX0 | 0x01;                    /* 0x41 */
+    dt[0] = load_cmd | 0x01;                   
     for (uint8_t i = 0; i < 8; i++) {
         dt[1 + i] = (i < dlc) ? data[i] : 0x00;
     }
@@ -183,10 +201,8 @@ bool mcp2515_send_frame(uint32_t id, uint8_t dlc, const uint8_t *data)
     HAL_SPI_Transmit(&hspi3, dt, 9, 100);
     cs_high();
 
-    /* 3. RTS TX0: CS↓ → send 0x81 → CS↑ */
-    uint8_t rts = MCP_CMD_RTS_TX0;
     cs_low();
-    HAL_SPI_Transmit(&hspi3, &rts, 1, 100);
+    HAL_SPI_Transmit(&hspi3, &rts_cmd, 1, 100);
     cs_high();
 
     return true;
