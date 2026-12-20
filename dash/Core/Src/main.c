@@ -102,19 +102,17 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  while (1)
+    while (1)
   {
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  if (mcp2515_rx_available()) {
-	         uint32_t id;
-	         uint8_t dlc, data[8];
-	         mcp2515_read_frame(&id, &dlc, data);
-	         dash_data_parse(&d, id, dlc, data);
-	     }
-
-  }
+    if (mcp2515_rx_available()) {
+        uint32_t id;
+        uint8_t dlc, data[8];
+        mcp2515_read_frame(&id, &dlc, data);
+        dash_data_parse(&d, id, dlc, data);
+    }
 
     if (HAL_GetTick() - last_check_tick >= 100) {
         last_check_tick = HAL_GetTick();
@@ -134,6 +132,7 @@ int main(void)
         }
     }
   /* USER CODE END 3 */
+  }
 }
 
 /**
