@@ -133,6 +133,18 @@ int main(void)
             HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_SET);     // LD2 on
         }
     }
+
+    /* Feature 6: TX 0x300 at 10 Hz */
+    if (HAL_GetTick() - last_tx_tick >= 100) {
+        last_tx_tick = HAL_GetTick();
+
+        uint8_t tx[8] = {0};
+        tx[0] = d.requested_map;
+        tx[1] = (d.bms_data_valid && d.vcu_data_valid) ? 1 : 0;
+        // bytes 2-7 already zero
+
+        mcp2515_send_frame(0x300, 8, tx);
+    }
   /* USER CODE END 3 */
 }
 
