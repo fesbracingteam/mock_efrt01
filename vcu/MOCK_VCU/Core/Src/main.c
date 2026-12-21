@@ -24,6 +24,8 @@
 #include "gpio.h"
 #include <math.h>
 #include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -51,20 +53,19 @@
 #define PEDAL2_ADC_MIN            0.0f
 #define PEDAL2_ADC_MAX            65535.0f
 
+#define MAX_POWER_W               1000
+
+#define PEDAL_IMPLAUSIBILITY_THRESHOLD  10.0f
+#define PEDAL_IMPLAUSIBILITY_TIMEOUT    500U
+
+#define VCU_FAULT_PEDAL_IMPLAUSIBILITY  (1UL << 1)
+
+#define TIMEOUT_FOR_CONVERSION 5
+
 typedef enum 
 { VCU_STATE_IDLE = 0, 
   VCU_STATE_READY, 
   VCU_STATE_ERROR 
- }VCU_State_t;
-
-#define MAX_POWER_W               1000
-
-typedef enum
-{
-    VCU_STATE_INIT = 0,
-    VCU_STATE_IDLE,
-    VCU_STATE_ACTIVE,
-    VCU_STATE_ERROR
 } VCU_State_t;
 
 typedef enum 
@@ -72,6 +73,7 @@ typedef enum
   MAP_NORMAL, 
   MAP_SPORT 
 } VCU_MapMode_t;
+
 
 
 /* USER CODE END PD */
@@ -84,31 +86,23 @@ typedef enum
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-
-#define PEDAL_IMPLAUSIBILITY_THRESHOLD  10.0f
-#define PEDAL_IMPLAUSIBILITY_TIMEOUT    500U
-
-#define VCU_FAULT_PEDAL_IMPLAUSIBILITY  (1UL << 1)
-
 static uint32_t pedal_fault_start_time = 0;
 static uint8_t pedal_fault_active = 0;
 
-float pedal1_pct = 0.0f;
-float pedal2_pct = 0.0f;
+volatile float pedal1_pct = 0.0f;
+volatile float pedal2_pct = 0.0f;
 
-float gas_request = 0.0f;//volotile bi trialo bit ja msln
+volatile float gas_request = 0.0f;
 
 uint32_t vcu_faults = 0;
-
-uint32_t pedal1_raw = 0;
-uint32_t pedal2_raw = 0;
-
 uint32_t last_pedal_check = 0U;
 
 volatile uint16_t desired_power_W = 0;
-volatile uint8_t  map_mode = 1;
+volatile float mapped_frac = 0.0f;
+volatile float gas_frac = 0.0f;
 
-VCU_State_t vcu_state = VCU_STATE_INIT;
+VCU_State_t vcu_state = VCU_STATE_IDLE;
+VCU_MapMode_t map_mode = MAP_NORMAL;
 volatile uint8_t bms_state = 0;
 
 /* USER CODE END PV */
@@ -116,108 +110,38 @@ volatile uint8_t bms_state = 0;
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MPU_Config(void);
+
 /* USER CODE BEGIN PFP */
-uint8_t Pedal_ReadSensors(void);
+//feature 1
+bool PedalSensorRead(void);
+
+//feature 2
 void Pedal_ImplausibilityCheck(void);
 void Pedal_ConvertToPercentage(void);
-void MotorOutput(void);
-static void sensor_read(void);
+
+//feature 3
+void PowerMaps(void);
+
+//feature 4
+void PowerLimiter(void);
+//feature 5
+//void MotorOutput(void);
+
+//feature 6
+
+//feature 7
+//void StateMachine(void);
+//static void SetState(VCU_State_t s);
+//feature 8
+
+//feature 9
+
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-uint8_t Pedal_ReadSensors(void)
-{
-    if (HAL_ADC_Start(&hadc1) != HAL_OK)
-    {
-        gas_request = 0.0f;
-        return 0U;
-    }
 
-    // Rank 1 = ADC_CHANNEL_15 = PEDAL_2
-    if (HAL_ADC_PollForConversion(&hadc1, 10) != HAL_OK)
-    {
-        HAL_ADC_Stop(&hadc1);
-        gas_request = 0.0f;
-        return 0U;
-    }
-
-    pedal2_raw = HAL_ADC_GetValue(&hadc1);
-
-    // Rank 2 = ADC_CHANNEL_16 = PEDAL_1
-    if (HAL_ADC_PollForConversion(&hadc1, 10) != HAL_OK)
-    {
-        HAL_ADC_Stop(&hadc1);
-        gas_request = 0.0f;
-        return 0U;
-    }
-
-    pedal1_raw = HAL_ADC_GetValue(&hadc1);
-
-    HAL_ADC_Stop(&hadc1);
-    return 1U;
-}
-
-void Pedal_ImplausibilityCheck(void)
-{
-    if (vcu_state == VCU_STATE_ERROR)
-    {
-        gas_request = 0.0f;
-        return;
-    }
-
-    uint32_t current_time = HAL_GetTick();
-    float delta_pct = fabsf(pedal1_pct - pedal2_pct);
-
-    if (delta_pct > PEDAL_IMPLAUSIBILITY_THRESHOLD)
-    {
-        vcu_faults |= VCU_FAULT_PEDAL_IMPLAUSIBILITY;
-        gas_request = 0.0f;
-
-        if (pedal_fault_active == 0U)
-        {
-            pedal_fault_active = 1U;
-            pedal_fault_start_time = current_time;
-        }
-
-        if ((current_time - pedal_fault_start_time) >= PEDAL_IMPLAUSIBILITY_TIMEOUT)
-        {
-            vcu_state = VCU_STATE_ERROR;
-        }
-    }
-    else
-    {
-        pedal_fault_active = 0U;
-        pedal_fault_start_time = 0U;
-
-        vcu_faults &= ~VCU_FAULT_PEDAL_IMPLAUSIBILITY;
-        gas_request = (pedal1_pct + pedal2_pct) / 2.0f;
-    }
-}
-
-void Pedal_ConvertToPercentage(void)
-{
-    if ((PEDAL1_ADC_MAX <= PEDAL1_ADC_MIN) ||
-        (PEDAL2_ADC_MAX <= PEDAL2_ADC_MIN))
-    {
-        pedal1_pct = 0.0f;
-        pedal2_pct = 0.0f;
-        gas_request = 0.0f;
-        return;
-    }
-
-    pedal1_pct = ((float)pedal1_raw - PEDAL1_ADC_MIN) /
-                 (PEDAL1_ADC_MAX - PEDAL1_ADC_MIN) * 100.0f;
-
-    pedal2_pct = ((float)pedal2_raw - PEDAL2_ADC_MIN) /
-                 (PEDAL2_ADC_MAX - PEDAL2_ADC_MIN) * 100.0f;
-
-    if (pedal1_pct < 0.0f) pedal1_pct = 0.0f;
-    if (pedal1_pct > 100.0f) pedal1_pct = 100.0f;
-
-    if (pedal2_pct < 0.0f) pedal2_pct = 0.0f;
-    if (pedal2_pct > 100.0f) pedal2_pct = 100.0f;
-}
 /* USER CODE END 0 */
 
 /**
@@ -257,36 +181,28 @@ int main(void)
   MX_TIM3_Init();
   MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
+
   HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
-  //HAL_ADCEx_Calibration_Start(&hadc1, ADC_CALIB_OFFSET, ADC_SINGLE_ENDED);
-  uint32_t last_sensor_read = HAL_GetTick();
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    uint32_t current_time = HAL_GetTick();
-    if (HAL_GetTick() - last_sensor_read >= 50)
-      {
-          last_sensor_read = HAL_GetTick();
-          sensor_read();
-      }
-
-    if ((current_time - last_pedal_check) >= 50U){
-      last_pedal_check = current_time;
-      
-      if (Pedal_ReadSensors() == 1U)
-      {
-          Pedal_ConvertToPercentage();
-          Pedal_ImplausibilityCheck();
-      }
+    if ((HAL_GetTick() - last_pedal_check) >= 50U){
+      last_pedal_check = HAL_GetTick();
+      if (PedalSensorRead())
+        {
+            Pedal_ImplausibilityCheck();
+            PowerMaps();
+            //MotorOutput();
+            // StateMachine();
+        }
       else
-      {
-          gas_request = 0.0f;
-      }
-      PowerMaps();
-      MotorOutput();
+        {
+            gas_request = 0.0f;
+        }
     }
     /* USER CODE END WHILE */
 
@@ -355,31 +271,120 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-static void SetState(VCU_State_t s)
+//feature 1
+bool PedalSensorRead(void)
 {
-  vcu_state = s;
-  if (s != VCU_STATE_READY) MotorStop();     
+    HAL_ADC_Start(&hadc1);
+    if (HAL_ADC_PollForConversion(&hadc1, TIMEOUT_FOR_CONVERSION) == HAL_OK)
+    {
+        pedal1_pct = HAL_ADC_GetValue(&hadc1) * (100.0f / PEDAL_ADC_MAX_VALUE); //input 15 PA3
+
+        if (HAL_ADC_PollForConversion(&hadc1, TIMEOUT_FOR_CONVERSION) == HAL_OK)
+        {
+            pedal2_pct = HAL_ADC_GetValue(&hadc1) * (100.0f / PEDAL_ADC_MAX_VALUE);
+        }
+        else
+        {
+            pedal2_pct = 0;
+            HAL_ADC_Stop(&hadc1);
+            return false;
+        }
+    }
+    else
+    {
+        pedal1_pct = 0;
+        pedal2_pct = 0;
+        HAL_ADC_Stop(&hadc1);
+        return false;
+    }
+    HAL_ADC_Stop(&hadc1);
+    return true;
 }
 
-static uint8_t Button_Pressed(void)          
+//feature 2
+void Pedal_ImplausibilityCheck(void)
 {
-  static uint32_t last_tick = 0;
-  static GPIO_PinState last = GPIO_PIN_RESET, stable = GPIO_PIN_RESET;
-  uint8_t pressed = 0;
+    if (vcu_state == VCU_STATE_ERROR)
+    {
+        gas_request = 0.0f;
+        return;
+    }
 
-  if (HAL_GetTick() - last_tick < 20) return 0;
-  last_tick = HAL_GetTick();
+    uint32_t current_time = HAL_GetTick();
+    float delta_pct = fabsf(pedal1_pct - pedal2_pct);
 
-  GPIO_PinState now = HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13);
-  if (now == last && now != stable)          
-  {
-    stable = now;
-    if (stable == GPIO_PIN_SET) pressed = 1; 
+    if (delta_pct > PEDAL_IMPLAUSIBILITY_THRESHOLD)
+    {
+        vcu_faults |= VCU_FAULT_PEDAL_IMPLAUSIBILITY;
+        gas_request = 0.0f;
+
+        if (pedal_fault_active == 0U)
+        {
+            pedal_fault_active = 1U;
+            pedal_fault_start_time = current_time;
+        }
+
+        if ((current_time - pedal_fault_start_time) >= PEDAL_IMPLAUSIBILITY_TIMEOUT)
+        {
+            vcu_state = VCU_STATE_ERROR;
+        }
+    }
+    else
+    {
+        pedal_fault_active = 0U;
+        pedal_fault_start_time = 0U;
+
+        vcu_faults &= ~VCU_FAULT_PEDAL_IMPLAUSIBILITY;
+        gas_request = (pedal1_pct + pedal2_pct) / 2.0f;
+    }
+}
+
+//feature 3
+void PowerMaps(){
+  gas_frac = gas_request / 100.0f;
+  if (gas_frac < 0.0f) gas_frac = 0.0f;
+  if (gas_frac > 1.0f) gas_frac = 1.0f;
+
+  if(map_mode == MAP_ECO) 
+    mapped_frac = pow(gas_frac, 2); 
+
+  else if(map_mode == MAP_NORMAL)
+    mapped_frac = gas_frac ; 
+
+  else if(map_mode == MAP_SPORT) 
+    mapped_frac = sqrt(gas_frac); 
+
+  else{
+    gas_frac = 0;
+    mapped_frac = 0;
   }
-  last = now;
-  return pressed;
+  desired_power_W = mapped_frac * MAX_POWER_W;
 }
 
+//feature 4
+
+//feature 5
+/*
+void MotorOutput(){
+  uint16_t final_power_W = 500; //change when other features are implemented
+
+  if(vcu_state == VCU_STATE_ERROR || vcu_state == VCU_STATE_IDLE){
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
+  }
+
+  else if(vcu_state == VCU_STATE_ACTIVE){
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
+
+    float frac = final_power_W / (float)MAX_POWER_W;
+    if(frac > 1.0f) frac = 1.0f;
+      __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1,(uint32_t)(frac * __HAL_TIM_GET_AUTORELOAD(&htim3)));
+  }
+}
+//feature 6
+
+//feature 7
 void StateMachine(void)
 {
   uint8_t pressed = Button_Pressed();
@@ -397,7 +402,7 @@ void StateMachine(void)
       break;
 
     case VCU_STATE_READY:
-      if (vcu_faults & (VCU_FAULT_BMS_ERROR | VCU_FAULT_BMS_TIMEOUT))
+      if (vcu_faults & (VCU_FAULT_BMS_ERROR | VCU_FAULT_BMS_TIMEOUT)) //dovrsit, nisu deklarirane ovae dvi var
         SetState(VCU_STATE_ERROR);
       break;
 
@@ -409,6 +414,33 @@ void StateMachine(void)
       }
       break;
   }
+}
+
+static void SetState(VCU_State_t s)
+{
+  vcu_state = s;
+  if (s != VCU_STATE_READY) MotorStop();     
+}
+
+static uint8_t Button_Pressed(void)          
+{
+  static uint32_t last_tick = 0;
+  static GPIO_PinState last = GPIO_PIN_RESET, stable = GPIO_PIN_RESET;
+  uint8_t pressed = 0;
+
+  if (HAL_GetTick() - last_tick < 20) 
+    return 0;
+    
+  last_tick = HAL_GetTick();
+
+  GPIO_PinState now = HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13);
+  if (now == last && now != stable)          
+  {
+    stable = now;
+    if (stable == GPIO_PIN_SET) pressed = 1; 
+  }
+  last = now;
+  return pressed;
 }
 
 void Leds_Update(void)
@@ -430,77 +462,12 @@ void Leds_Update(void)
   HAL_GPIO_WritePin(LD3_GPIO_Port, LD3_Pin,
       (vcu_state == VCU_STATE_ERROR && ((now / 100) % 2)) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
+*/
 
+//feature 8
 
+//feature 9
 
-void PowerMaps(){
-  HAL_ADC_Start(&hadc1);
-  
-  if(HAL_ADC_PollForConversion(&hadc1, 5) == HAL_OK){
-    gas_frac = HAL_ADC_GetValue(&hadc1) / 100.0f;
-
-    if(requested_map == 0) 
-      mapped_frac = pow(gas_frac, 2); //ECO
-
-    else if(requested_map == 1)
-      mapped_frac = gas_frac ; //NORMAL
-
-    else 
-      mapped_frac = sqrt(gas_frac); //SPORT
-  }
-  else{
-    gas_frac = 0;
-    mapped_frac = 0;
-  }
-
-  HAL_ADC_Stop(&hadc1);
-  desired_power_W = mapped_frac * MAX_POWER_W;
-}
-
-//feature 5
-void MotorOutput(){
-
-  uint16_t final_power_W = 500; //change when other features are implemented
-
-  if(vcu_state == VCU_STATE_ERROR || vcu_state == VCU_STATE_IDLE){
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
-  }
-
-  else if(vcu_state == VCU_STATE_ACTIVE){
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_SET);
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_11, GPIO_PIN_RESET);
-
-    float frac = final_power_W / (float)MAX_POWER_W;
-    if(frac > 1.0f) frac = 1.0f;
-      __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1,(uint32_t)(frac * __HAL_TIM_GET_AUTORELOAD(&htim3)));
-    
-  }
-//feature 1
-static void sensor_read(void)
-{
-    HAL_ADC_Start(&hadc1);
-
-    if (HAL_ADC_PollForConversion(&hadc1, 5) == HAL_OK)
-    {
-        pedal1_pct = HAL_ADC_GetValue(&hadc1) * (100.0f / 65535.0f);
-
-        if (HAL_ADC_PollForConversion(&hadc1, 5) == HAL_OK)
-        {
-            pedal2_pct = HAL_ADC_GetValue(&hadc1) * (100.0f / 65535.0f);
-        }
-        else
-        {
-            pedal2_pct = 0;
-        }
-    }
-    else
-    {
-        pedal1_pct = 0;
-        pedal2_pct = 0;
-    }
-    HAL_ADC_Stop(&hadc1);
-}
 
 /* USER CODE END 4 */
 
