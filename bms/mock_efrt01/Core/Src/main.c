@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "mock.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -47,10 +48,17 @@ typedef enum
 #define RELAY_ON GPIO_PIN_SET
 #define RELAY_OFF GPIO_PIN_RESET
 
-        /*potrebno za feature-6 : CAN Watchdog*/
+        /* Feature-6 : CAN Watchdog*/
+
 #define F_VCU_TIMEOUT (1u << 4)
 #define VCU_TIMEOUT_MS 150
-#define VCU_WATCHDOG_ENABLE 0 /* Change to 1 when CAN connected*/
+#define VCU_WATCHDOG_ENABLE 1 /* 1 - Watchdog active | 0 - Watchdog inactive */
+
+        /* Feature-7 : CAN communication*/
+
+#define CAN_LOOPBACK 0
+#define CS_LOW()   HAL_GPIO_WritePin(CAN_CS_GPIO_Port, CAN_CS_Pin, GPIO_PIN_RESET)
+#define CS_HIGH()  HAL_GPIO_WritePin(CAN_CS_GPIO_Port, CAN_CS_Pin, GPIO_PIN_SET)
 
 /* USER CODE END PD */
 
@@ -74,6 +82,16 @@ float power_limit = 0.0f;
 uint8_t bms_faults = 0;
 
 uint32_t last_vcu_rx_tick = 0;
+
+uint8_t can_ok = 0;  
+uint8_t can_stat = 0; 
+uint32_t can_rx_count = 0; 
+uint16_t can_power_request = 0;
+uint8_t fake_vcu = 1;
+
+float pack_voltage = 0.0f;
+float pack_current = 0.0f;
+float temperature = 25.0f;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -121,7 +139,9 @@ static void set_state(BmsState new_state)
   HAL_GPIO_WritePin(AIR_POS_GPIO_Port, AIR_POS_Pin, relay);
   HAL_GPIO_WritePin(AIR_NEG_GPIO_Port, AIR_NEG_Pin, relay);
 
-  if (new_state == READY) last_vcu_rx_tick = HAL_GetTick(); /*resetira watchdog*/
+  if (new_state == READY) last_vcu_rx_tick = HAL_GetTick(); /* Watchdog Reset */
+
+
 }
 
      /* Feature-5 : Methode for handling button press - on button press go to READY if in IDLE - on button press go to IDLE && clear faults if in ERR*/
@@ -212,6 +232,156 @@ static void check_watchdog(void){
   }
 }
 
+      /*FEATURE 7 - CAN COMMUNICATION - Drivers*/
+
+static void mcp_write_n(uint8_t reg, uint8_t *data, uint8_t len)
+{
+  uint8_t hdr[2] = {0x02, reg};                    
+  CS_LOW();
+  HAL_SPI_Transmit(&hspi2, hdr, 2, 10);
+  HAL_SPI_Transmit(&hspi2, data, len, 10);
+  CS_HIGH();
+}
+
+static void mcp_write(uint8_t reg, uint8_t value)
+{
+  mcp_write_n(reg, &value, 1);
+}
+
+static void mcp_read_n(uint8_t reg, uint8_t *data, uint8_t len)
+{
+  uint8_t hdr[2] = {0x03, reg};                   
+  CS_LOW();
+  HAL_SPI_Transmit(&hspi2, hdr, 2, 10);
+  HAL_SPI_Receive(&hspi2, data, len, 10);
+  CS_HIGH();
+}
+
+static uint8_t mcp_read(uint8_t reg)
+{
+  uint8_t value = 0;
+  mcp_read_n(reg, &value, 1);
+  return value;
+}
+
+static void mcp_command(uint8_t cmd)               
+{
+  CS_LOW();
+  HAL_SPI_Transmit(&hspi2, &cmd, 1, 10);
+  CS_HIGH();
+}
+
+static void mcp_clear_flag(uint8_t flag)           
+{
+  uint8_t msg[4] = {0x05, 0x2C, flag, 0x00};
+  CS_LOW();
+  HAL_SPI_Transmit(&hspi2, msg, 4, 10);
+  CS_HIGH();
+}
+
+static void mcp_set_id(uint8_t reg, uint16_t id)  
+{
+  uint8_t d[4] = {id >> 3, (id & 0x07) << 5, 0, 0};
+  mcp_write_n(reg, d, 4);
+}
+
+static uint8_t mcp_init(void)
+{
+  uint8_t mode = CAN_LOOPBACK ? 0x40 : 0x00;       
+
+  CS_HIGH();
+  mcp_command(0xC0);                             
+  HAL_Delay(10);
+  can_stat = mcp_read(0x0E);                      
+  if ((can_stat & 0xE0) != 0x80) return 0;         
+
+  mcp_write(0x2A, 0x00);                           
+  mcp_write(0x29, 0x91);                           
+  mcp_write(0x28, 0x01);                           
+
+  mcp_set_id(0x20, 0x7FF);                         
+  mcp_set_id(0x24, 0x7FF);                         
+
+  const uint8_t filters[6] = {0x00, 0x04, 0x08, 0x10, 0x14, 0x18};
+  for (int i = 0; i < 6; i++) mcp_set_id(filters[i], 0x200);   
+
+  mcp_write(0x60, 0x00);                          
+  mcp_write(0x70, 0x00);                           
+
+  mcp_write(0x0F, mode);                           
+  HAL_Delay(10);
+  return (mcp_read(0x0E) & 0xE0) == mode;
+}
+
+static void can_send(uint8_t buf, uint16_t id, uint8_t *data)
+{
+  uint8_t ctrl = 0x30 + 0x10 * buf;                
+  if (mcp_read(ctrl) & 0x08) return;               
+
+  uint8_t f[13] = {id >> 3, (id & 0x07) << 5, 0, 0, 8};   
+  for (int i = 0; i < 8; i++) f[5 + i] = data[i];
+
+  mcp_write_n(ctrl + 1, f, 13);
+  mcp_command(0x80 | (1 << buf));                  
+}
+
+static void handle_rx(uint8_t reg, uint8_t flag);   
+
+static void can_receive(void)
+{
+  uint8_t flags = mcp_read(0x2C);                  
+  if (flags & 0x01) handle_rx(0x61, 0x01);         
+  if (flags & 0x02) handle_rx(0x71, 0x02);         
+}
+  
+
+     /*Methods CAN COMMUNICATION*/
+
+    /* Method for sending messages*/
+
+static void send_bms_messages(void)
+{
+  uint8_t d[8];                                     
+
+  /* ---- 0x100 BMS_STATUS ---- */
+
+  struct mock_bms_status_t st = {0};                // DBC structure
+  st.bms_state   = bms_state;
+  st.air_state   = (bms_state == READY) ? 1 : 0;    
+  st.soc         = mock_bms_status_soc_encode((double)soc + 0.05);             
+  st.power_limit = mock_bms_status_power_limit_encode((double)power_limit);
+  st.pack_temp   = mock_bms_status_pack_temp_encode((double)temperature + 0.5); 
+  st.bms_faults  = bms_faults;
+  mock_bms_status_pack(d, &st, sizeof(d));          
+  can_send(0, MOCK_BMS_STATUS_FRAME_ID, d);
+
+  /* ---- 0x101 BMS_MEASUREMENTS ---- */
+
+  struct mock_bms_measurements_t ms = {0};
+  ms.pack_voltage = mock_bms_measurements_pack_voltage_encode((double)pack_voltage + 0.05);
+  ms.pack_current = mock_bms_measurements_pack_current_encode((double)pack_current + 0.05);
+  ms.pack_power   = mock_bms_measurements_pack_power_encode((double)(pack_voltage * pack_current));
+  mock_bms_measurements_pack(d, &ms, sizeof(d));
+  can_send(1, MOCK_BMS_MEASUREMENTS_FRAME_ID, d);
+}
+
+static void handle_rx(uint8_t reg, uint8_t flag)
+{
+  uint8_t f[13];
+  mcp_read_n(reg, f, 13);                           
+  mcp_clear_flag(flag);                            
+
+  uint16_t id = (f[0] << 3) | (f[1] >> 5);          
+  if (id == MOCK_VCU_STATUS_FRAME_ID && (f[4] & 0x0F) == MOCK_VCU_STATUS_LENGTH)
+  {
+    struct mock_vcu_status_t v;
+    mock_vcu_status_unpack(&v, &f[5], 8);           
+    can_power_request = v.power_request;            
+    last_vcu_rx_tick = HAL_GetTick();               
+    can_rx_count++;
+  }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -248,6 +418,7 @@ int main(void)
   MX_SPI2_Init();
   /* USER CODE BEGIN 2 */
   set_state(IDLE);
+  can_ok = mcp_init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -257,6 +428,26 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+  
+    static uint32_t last_can_tick = 0;
+
+    can_receive();
+
+    if(HAL_GetTick() - last_can_tick >= 100)
+    {
+      last_can_tick = HAL_GetTick();
+      send_bms_messages();
+    }
+  
+    #if CAN_LOOPBACK 
+      if(fake_vcu)
+      {
+        uint8_t test[8] = {0,0,0,0,0,0,0x04,0xD2};
+        can_send(2,0x200,test);
+      }
+    #endif
+  
+
     static uint32_t last_power_tick = 0;
 
     if (HAL_GetTick() - last_power_tick >= 100)
