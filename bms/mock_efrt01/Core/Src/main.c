@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "mock.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -47,13 +48,15 @@ typedef enum
 #define RELAY_ON GPIO_PIN_SET
 #define RELAY_OFF GPIO_PIN_RESET
 
-        /*potrebno za feature-6 : CAN Watchdog*/
+        /* Feature-6 : CAN Watchdog*/
+
 #define F_VCU_TIMEOUT (1u << 4)
 #define VCU_TIMEOUT_MS 150
-#define VCU_WATCHDOG_ENABLE 0 /* Change to 1 when CAN connected*/
+#define VCU_WATCHDOG_ENABLE 1 /* 1 - Watchdog active | 0 - Watchdog inactive */
 
-        /*potrebno za feature-7 : CAN communication*/
-#define CAN_LOOPBACK 1 /*Inace mora biti 0, 1 je tu zbog testiranja*/
+        /* Feature-7 : CAN communication*/
+
+#define CAN_LOOPBACK 0
 #define CS_LOW()   HAL_GPIO_WritePin(CAN_CS_GPIO_Port, CAN_CS_Pin, GPIO_PIN_RESET)
 #define CS_HIGH()  HAL_GPIO_WritePin(CAN_CS_GPIO_Port, CAN_CS_Pin, GPIO_PIN_SET)
 
@@ -80,12 +83,12 @@ uint8_t bms_faults = 0;
 
 uint32_t last_vcu_rx_tick = 0;
 
-uint8_t can_ok = 0;  /*Ako je MCP uspjesno postavljen prelazi u 1*/
-uint8_t can_stat = 0; /*CAN stat nakon reseta*/
+uint8_t can_ok = 0;  
+uint8_t can_stat = 0; 
 uint32_t can_rx_count = 0; 
 uint16_t can_power_request = 0;
-
 uint8_t fake_vcu = 1;
+
 float pack_voltage = 0.0f;
 float pack_current = 0.0f;
 float temperature = 25.0f;
@@ -129,14 +132,16 @@ static void set_state(BmsState new_state)
   bms_state = new_state;
 
   GPIO_PinState relay  = RELAY_OFF;
-  if (new_state = READY){
+  if (new_state == READY){
        relay = RELAY_ON;
   }
 
   HAL_GPIO_WritePin(AIR_POS_GPIO_Port, AIR_POS_Pin, relay);
   HAL_GPIO_WritePin(AIR_NEG_GPIO_Port, AIR_NEG_Pin, relay);
 
-  if (new_state == READY) last_vcu_rx_tick = HAL_GetTick(); /*resetira watchdog*/
+  if (new_state == READY) last_vcu_rx_tick = HAL_GetTick(); /* Watchdog Reset */
+
+
 }
 
      /* Feature-5 : Methode for handling button press - on button press go to READY if in IDLE - on button press go to IDLE && clear faults if in ERR*/
@@ -227,7 +232,7 @@ static void check_watchdog(void){
   }
 }
 
-      /*FEATURE 7 - CAN COMMUNICATION - potrebni driveri*/
+      /*FEATURE 7 - CAN COMMUNICATION - Drivers*/
 
 static void mcp_write_n(uint8_t reg, uint8_t *data, uint8_t len)
 {
@@ -328,58 +333,51 @@ static void can_receive(void)
   if (flags & 0x01) handle_rx(0x61, 0x01);         
   if (flags & 0x02) handle_rx(0x71, 0x02);         
 }
+  
 
-     /*Metode CAN COMMUNICATION*/
+     /*Methods CAN COMMUNICATION*/
 
-     /*Funkcija za sprjecavanje overflowa*/
-static uint16_t to_u16(float x)                    
-{
-  if (x < 0.0f) return 0;
-  if (x > 65535.0f) return 65535;
-  return (uint16_t)x;
-}
-
-    /*Big endian*/
-static void put_u16(uint8_t *d, uint16_t v)        
-{
-  d[0] = v >> 8;
-  d[1] = v & 0xFF;
-}
-
-    /*Funkcija za slanje poruka*/
+    /* Method for sending messages*/
 
 static void send_bms_messages(void)
 {
-  uint8_t d[8] = {0};                              // 0x100 BMS_STATUS
-  d[0] = bms_state;
-  d[1] = (bms_state == READY) ? 1 : 0;             
-  put_u16(&d[2], to_u16(soc * 10.0f));
-  put_u16(&d[4], to_u16(power_limit));
-  float t = temperature + 40.0f;                   
-  if (t < 0.0f) t = 0.0f;
-  if (t > 255.0f) t = 255.0f;
-  d[6] = (uint8_t)t;
-  d[7] = bms_faults;
-  can_send(0, 0x100, d);
+  uint8_t d[8];                                     
 
-  uint8_t m[8] = {0};                              // 0x101 BMS_MEASUREMENTS
-  put_u16(&m[0], to_u16(pack_voltage * 10.0f));
-  put_u16(&m[2], to_u16(pack_current * 10.0f));
-  put_u16(&m[4], to_u16(pack_voltage * pack_current));
-  can_send(1, 0x101, m);
+  /* ---- 0x100 BMS_STATUS ---- */
+
+  struct mock_bms_status_t st = {0};                // DBC structure
+  st.bms_state   = bms_state;
+  st.air_state   = (bms_state == READY) ? 1 : 0;    
+  st.soc         = mock_bms_status_soc_encode((double)soc + 0.05);             
+  st.power_limit = mock_bms_status_power_limit_encode((double)power_limit);
+  st.pack_temp   = mock_bms_status_pack_temp_encode((double)temperature + 0.5); 
+  st.bms_faults  = bms_faults;
+  mock_bms_status_pack(d, &st, sizeof(d));          
+  can_send(0, MOCK_BMS_STATUS_FRAME_ID, d);
+
+  /* ---- 0x101 BMS_MEASUREMENTS ---- */
+
+  struct mock_bms_measurements_t ms = {0};
+  ms.pack_voltage = mock_bms_measurements_pack_voltage_encode((double)pack_voltage + 0.05);
+  ms.pack_current = mock_bms_measurements_pack_current_encode((double)pack_current + 0.05);
+  ms.pack_power   = mock_bms_measurements_pack_power_encode((double)(pack_voltage * pack_current));
+  mock_bms_measurements_pack(d, &ms, sizeof(d));
+  can_send(1, MOCK_BMS_MEASUREMENTS_FRAME_ID, d);
 }
 
 static void handle_rx(uint8_t reg, uint8_t flag)
 {
   uint8_t f[13];
-  mcp_read_n(reg, f, 13);                          
-  mcp_clear_flag(flag);                         
+  mcp_read_n(reg, f, 13);                           
+  mcp_clear_flag(flag);                            
 
-  uint16_t id = (f[0] << 3) | (f[1] >> 5);
-  if (id == 0x200 && (f[4] & 0x0F) == 8)
+  uint16_t id = (f[0] << 3) | (f[1] >> 5);          
+  if (id == MOCK_VCU_STATUS_FRAME_ID && (f[4] & 0x0F) == MOCK_VCU_STATUS_LENGTH)
   {
-    can_power_request = (f[11] << 8) | f[12];      
-    last_vcu_rx_tick = HAL_GetTick();             
+    struct mock_vcu_status_t v;
+    mock_vcu_status_unpack(&v, &f[5], 8);           
+    can_power_request = v.power_request;            
+    last_vcu_rx_tick = HAL_GetTick();               
     can_rx_count++;
   }
 }
@@ -430,7 +428,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-
+  
     static uint32_t last_can_tick = 0;
 
     can_receive();
@@ -440,7 +438,7 @@ int main(void)
       last_can_tick = HAL_GetTick();
       send_bms_messages();
     }
-
+  
     #if CAN_LOOPBACK 
       if(fake_vcu)
       {
