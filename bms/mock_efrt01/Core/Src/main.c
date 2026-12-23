@@ -60,9 +60,13 @@ typedef enum
 #define CS_LOW()   HAL_GPIO_WritePin(CAN_CS_GPIO_Port, CAN_CS_Pin, GPIO_PIN_RESET)
 #define CS_HIGH()  HAL_GPIO_WritePin(CAN_CS_GPIO_Port, CAN_CS_Pin, GPIO_PIN_SET)
 
+        /* Feature-1 : Sensor Readings*/
+
 #define INA219_ADDR        (0x40U << 1)
 #define INA219_CURRENT_LSB 0.0001f
 #define CURRENT_SCALE      2000.0f
+
+        /* Feature-2 : Fault Bits*/
 
 #define F_OVERVOLTAGE      (1U << 0)
 #define F_UNDERVOLTAGE     (1U << 1)
@@ -146,6 +150,8 @@ static void sensors_init(void)
   last_sensor_tick = HAL_GetTick();
 }
 
+       /*Feature-3 : Methode for SoC changing */
+
 static void update_soc(void)
 {
   if (bms_state == IDLE)
@@ -161,6 +167,7 @@ static void update_soc(void)
   if (soc < 0.0f) soc = 0.0f;
   if (soc > 100.0f) soc = 100.0f;
 }
+      /* Feature-2 : Methode for fault checking */
 
 static void set_state(BmsState new_state);
 
@@ -185,6 +192,8 @@ static void check_faults(void)
     if (bms_faults != 0) set_state(ERR);
   }
 }
+
+        /* Feature-1 : Methode for sensor readings */
 
 static void read_sensors(void)
 {
